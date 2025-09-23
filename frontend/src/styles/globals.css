@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom global styles */
+body {
+  @apply font-sans text-gray-900 bg-gray-50;
+}
+
+h1, h2, h3, h4 {
+  @apply font-bold text-primary;
+}
+
+.btn-primary {
+  @apply bg-accent text-white px-4 py-2 rounded-xl shadow hover:opacity-90 transition;
+}
