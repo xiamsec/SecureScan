@@ -1,3 +1,18 @@
+update::: go to the project file and run
+
+cd project
+
+python3 start.py
+
+
+start.py will run backend and frontend both
+
+
+
+------------------------------------------------------------------------
+
+
+
 1,st cd backend
 2,nd source venv/bin/activate
 
