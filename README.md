@@ -1,3 +1,9 @@
+first time setup (venv and node_modules are not in git):
+
+cd backend && python3 -m venv venv && venv/bin/pip install -r requirements.txt && cd ..
+cd frontend && npm install && cd ..
+
+
 update::: go to the project file and run
 
 cd project
