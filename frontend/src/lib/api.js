@@ -93,15 +93,30 @@ export async function getScan(id) {
 }
 export async function getScanDetails(id) { return getScan(id); }
 
-export async function startScan({ target_url, mode = "normal" }) {
+// categories / options / load_confirmed / confirm_host: Test Configuration runs (leave out = classic scan)
+export async function startScan({ target_url, mode = "normal", categories, options, load_confirmed, confirm_host }) {
   const res = await fetch(`${API_BASE}/scans/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeader() },
     credentials: "include",
-    body: JSON.stringify({ target_url, mode }),
+    body: JSON.stringify({ target_url, mode, categories, options, load_confirmed, confirm_host }),
   });
-  if (!res.ok) throw new Error(`startScan failed: ${res.status} ${await res.text()}`);
-  return res.json(); // { scan_id: ... }
+  if (!res.ok) {
+    let msg = await res.text();
+    try { msg = JSON.parse(msg).detail || msg; } catch {}
+    throw new Error(typeof msg === "string" ? msg : `startScan failed: ${res.status}`);
+  }
+  return res.json(); // { scan_id, categories, load_plan }
+}
+
+/** The 4 testing categories, load-test defaults and the server's hard limits. */
+export async function getCatalog() {
+  const res = await fetch(`${API_BASE}/scans/catalog`, {
+    headers: { ...authHeader() },
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`catalog failed: ${res.status}`);
+  return res.json();
 }
 
 export async function cancelScan(id) {

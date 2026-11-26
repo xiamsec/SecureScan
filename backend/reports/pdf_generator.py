@@ -117,6 +117,41 @@ def _plink(url: Optional[str], maxlen=95) -> Paragraph:
 def _section_title(text: str) -> Paragraph:
     return Paragraph(f"<b>{_esc(text)}</b>", H2)
 
+CAT_ORDER = ["security", "infra", "performance", "load"]
+CAT_TITLES = {"security": "Security & Vulnerability Testing", "infra": "Infrastructure, SSL & Configuration Auditing",
+              "performance": "Performance & Optimization Testing", "load": "Load & Stress Testing"}
+
+
+def _load_section(items: List[Dict[str, Any]]) -> List:
+    """Load-test step table (the step JSON is stored in the finding's payload)."""
+    import json as _json
+    steps = []
+    for f in items:
+        if (f.get("vuln_type") or "").startswith("Load step"):
+            try:
+                steps.append(_json.loads(f.get("payload") or "{}"))
+            except ValueError:
+                pass
+    if not steps:
+        return []
+    steps.reverse()  # findings come newest first
+    rows = [["Phase", "Visitors", "Req/s", "p50 ms", "p95 ms", "p99 ms", "Errors", "Result"]]
+    for s in steps:
+        ms = lambda v: "—" if v is None else f"{v:.0f}"
+        rows.append([_p(str(s.get("phase", ""))), str(s.get("users", "")), str(s.get("rps", "")), ms(s.get("p50")),
+                     ms(s.get("p95")), ms(s.get("p99")), f"{s.get('err_pct', 0)}%", str(s.get("verdict", ""))])
+    t = Table(rows, colWidths=[46*mm, 18*mm, 16*mm, 16*mm, 16*mm, 16*mm, 18*mm, 20*mm], repeatRows=1, hAlign="LEFT")
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#EDE9FE")),
+        ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"), ("FONTSIZE", (0,0), (-1,-1), 8.5),
+        ("GRID", (0,0), (-1,-1), 0.25, colors.HexColor("#E5E7EB")), ("VALIGN", (0,0), (-1,-1), "TOP"),
+    ]))
+    for r, s in enumerate(steps, 1):
+        col = {"PASS": "#047857", "WARN": "#B45309", "FAIL": "#B91C1C"}.get(s.get("verdict"), "#111827")
+        t.setStyle(TableStyle([("TEXTCOLOR", (7,r), (7,r), colors.HexColor(col)), ("FONTNAME", (7,r), (7,r), "Helvetica-Bold")]))
+    return [t, Spacer(1, 3*mm)]
+
+
 def generate_pdf_report(scan_results: Dict[str, Any], filename: str = "scan_report.pdf") -> bytes:
     """
     Inputs (keys):
@@ -180,6 +215,8 @@ def generate_pdf_report(scan_results: Dict[str, Any], filename: str = "scan_repo
             ["Scan duration:", meta.get("duration", "—")],
             ["Scan status:",   meta.get("status", "—")],
             ["Findings:",      str(sum(counts.values()) if counts else 0)],
+            ["Tested:",        ", ".join(CAT_TITLES.get(c, c) for c in (meta.get("categories") or [])) or "Vulnerability scan"],
+            ["Confidence:",    " · ".join(f"{k.title()}: {v}" for k, v in (summary.get("by_confidence") or {}).items()) or "—"],
         ], colWidths=[35*mm, 120*mm])]
     ], colWidths=[166*mm])
     info_tbl.setStyle(TableStyle([("VALIGN", (0,0), (-1,-1), "TOP")]))
@@ -196,34 +233,44 @@ def generate_pdf_report(scan_results: Dict[str, Any], filename: str = "scan_repo
         _section_title("Findings"),
     ]
 
-    # Findings grouped by vuln_type
+    # Findings: per test category, then grouped by vuln_type
     findings: List[Dict[str, Any]] = scan_results.get("findings", []) or []
-    grouped: Dict[str, List[Dict[str, Any]]] = {}
-    for f in findings:
-        key = (f.get("vuln_type") or "Other")
-        grouped.setdefault(key, []).append(f)
-
     if not findings:
         elements.append(Paragraph("No vulnerabilities were found.", P))
-    else:
-        order = ["SQL Injection (errors)", "Reflected XSS", "Local File Inclusion", "Open Redirect", "Command Injection", "NoSQL Injection", "SSTI", "CORS Misconfig", "Sensitive Info Disclosure", "Security Headers", "Insecure Cookie", "Directory Indexing"]
+    by_cat: Dict[str, List[Dict[str, Any]]] = {}
+    for f in findings:
+        by_cat.setdefault(f.get("category") or "security", []).append(f)
+    order = ["SQL Injection (errors)", "Reflected XSS", "Local File Inclusion", "Open Redirect", "Command Injection", "NoSQL Injection", "SSTI", "CORS Misconfig", "Sensitive Info Disclosure", "Security Headers", "Insecure Cookie", "Directory Indexing"]
+    for cat in CAT_ORDER + [c for c in by_cat if c not in CAT_ORDER]:
+        if cat not in by_cat:
+            continue
+        cat_items = by_cat[cat]
+        if len(by_cat) > 1 or cat != "security":
+            elements += [Spacer(1, 3*mm), Paragraph(f"<b>{_esc(CAT_TITLES.get(cat, cat.title()))}</b> ({len(cat_items)})", H2)]
+        if cat == "load":
+            elements += _load_section(cat_items)
+            cat_items = [f for f in cat_items if not (f.get("vuln_type") or "").startswith("Load step")]
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for f in cat_items:
+            grouped.setdefault(f.get("vuln_type") or "Other", []).append(f)
         for k in order + [g for g in grouped.keys() if g not in order]:
             if k not in grouped: continue
             items = grouped[k]
             elements += [Spacer(1, 2*mm), _section_title(k)]
 
-            rows = [["#", "Severity", "URL", "Payload", "Evidence"]]
+            rows = [["#", "Severity", "Confidence", "URL", "Payload", "Evidence"]]
             for i, f in enumerate(items, 1):
                 sev = (f.get("severity") or "Info").title()
                 rows.append([
-            str(i),
-            Paragraph(f"<b>{_esc(sev)}</b>", P),
+                    str(i),
+                    Paragraph(f"<b>{_esc(sev)}</b>", P),
+                    _p((f.get("confidence") or "potential").title()),
                     _plink(f.get("proof_url") or f.get("url")),
-                    _p(f.get("payload") or ""),
+                    _p((f.get("payload") or "")[:160]),
                     _p(f.get("evidence") or ""),
                 ])
 
-            tbl = Table(rows, colWidths=[8*mm, 22*mm, 92*mm, 30*mm, 32*mm], repeatRows=1, hAlign="LEFT")
+            tbl = Table(rows, colWidths=[8*mm, 18*mm, 20*mm, 46*mm, 24*mm, 50*mm], repeatRows=1, hAlign="LEFT")
             tbl.setStyle(TableStyle([
                 ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#E8F4FD")),
                 ("TEXTCOLOR", (0,0), (-1,0), colors.HexColor("#111827")),

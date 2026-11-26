@@ -17,7 +17,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from slowapi.middleware import SlowAPIMiddleware
 from config.settings import settings
-from database.db import Base, engine
+from database.db import Base, engine, ensure_columns
 from routes.auth_routes import auth_router
 from routes.scan_routes import (
     router as scan_router,
@@ -63,6 +63,7 @@ logger.info("🚀 SecureScan starting up...")
 # Database
 # --------------------------------------------------------------------------- #
 Base.metadata.create_all(bind=engine)
+ensure_columns()
 
 # --------------------------------------------------------------------------- #
 # CORS (⚠️ Routers-এর আগে)

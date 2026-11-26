@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Optional, List
 from urllib.parse import urlparse, urlunparse
@@ -23,6 +24,12 @@ from sqlalchemy.orm import Session
 from database.db import get_db
 from database.models import Scan, User, Finding
 from auth.auth import get_current_user
+from database.db import SessionLocal
+from config.settings import settings
+from scanner.catalog import CATEGORY_IDS, LOAD_DEFAULTS, public_catalog
+from scanner.load_engine import build_plan, clamp_options
+from scanner.suite import run_test_suite
+from scanner.web_vitals import find_chrome
 from scanner.core import (
     PROGRESS,
     PROGRESS_META,
@@ -72,6 +79,11 @@ class StartScanBody(BaseModel):
     url: Optional[str] = None
     target: Optional[str] = None
     mode: Optional[str] = "normal"   # normal | deep | quick | advanced
+    # Test Configuration (leave out = the classic Normal / Deep scan)
+    categories: Optional[List[str]] = None   # security | performance | load | infra
+    options: Optional[dict] = None           # {"load": {...}, "host_header": "..."}
+    load_confirmed: bool = False              # second, explicit confirmation for load testing…
+    confirm_host: Optional[str] = None        # …by typing the target host name
 
 def normalize_mode(mode: Optional[str]) -> str:
     if not mode:
@@ -104,6 +116,19 @@ def pick_url(body: Optional[StartScanBody], q_target_url: Optional[str], q_url: 
 router = APIRouter(prefix="/api/scans", tags=["scans"])
 router_alias = APIRouter(prefix="/api/scan", tags=["scans (alias)"])
 router_legacy = APIRouter(tags=["legacy"])
+
+# ------------------- Test Configuration catalog --------------------
+@router.get("/catalog")
+def catalog(current_user: User = Depends(get_current_user)):
+    return {
+        "categories": public_catalog(),
+        "load_defaults": LOAD_DEFAULTS,
+        "load_limits": {
+            "max_users": settings.LOAD_MAX_USERS, "max_rps": settings.LOAD_MAX_RPS,
+            "max_duration_seconds": settings.LOAD_MAX_DURATION_SECONDS, "max_requests": settings.LOAD_MAX_REQUESTS,
+        },
+        "machine": {"cpus": os.cpu_count() or 1, "chrome": bool(find_chrome(settings.CHROME_PATH))},
+    }
 
 # ------------------- WebSocket: live JSON events --------------------
 @router.websocket("/ws/{scan_id}")
@@ -159,17 +184,34 @@ async def start_scan(
         raise HTTPException(status_code=400, detail="target_url must include http:// or https://")
 
     canonical = normalize_url(target_url)
+    categories = [c for c in CATEGORY_IDS if c in ((body.categories if body else None) or [])]
+    options = dict((body.options if body else None) or {})
 
-    scan = Scan(target_url=canonical, mode=mode, status="queued", owner_id=current_user.id)
+    if body and body.categories is not None and not categories:
+        raise HTTPException(status_code=422, detail="Select at least one test category")
+    if "load" in categories:
+        host = (options.get("host_header") or (options.get("load") or {}).get("host_header") or urlparse(canonical).hostname or "").lower()
+        typed = (body.confirm_host or "").strip().lower()
+        if not body.load_confirmed or typed != host:
+            raise HTTPException(status_code=400, detail=f"Load testing needs explicit confirmation: type the host name '{host}'")
+        options["load"] = clamp_options({**LOAD_DEFAULTS, **(options.get("load") or {})})
+        options["load"]["plan"] = build_plan(options["load"])
+
+    scan = Scan(target_url=canonical, mode=mode, status="queued", owner_id=current_user.id,
+                categories=",".join(categories) or None, options=json.dumps(options) if categories else None)
     db.add(scan)
     db.commit()
     db.refresh(scan)
 
     payloads = _load_payloads()
     loop = asyncio.get_running_loop()
-    start_task(loop, run_scan(db, scan.id, mode, canonical, payloads), scan.id)
+    if categories:  # Test Configuration run — its own DB session, it outlives this request
+        start_task(loop, run_test_suite(SessionLocal(), scan.id, mode, canonical, categories, payloads, options), scan.id)
+    else:
+        start_task(loop, run_scan(db, scan.id, mode, canonical, payloads), scan.id)
 
-    return {"scan_id": scan.id, "status": "queued", "id": scan.id}
+    return {"scan_id": scan.id, "status": "queued", "id": scan.id, "categories": categories,
+            "load_plan": (options.get("load") or {}).get("plan")}
 
 @router.get("/start", include_in_schema=False)
 async def start_scan_get(
@@ -208,6 +250,9 @@ def get_scan(scan_id: int, db: Session = Depends(get_db), current_user: User = D
         "progress": int(PROGRESS.get(scan_id, getattr(s, "progress", 0) or 0)),
         "mode": s.mode,
         "created_at": getattr(s, "created_at", None),
+        "categories": [c for c in (s.categories or "").split(",") if c],
+        "options": json.loads(s.options) if s.options else None,
+        "category_status": PROGRESS_META.get(scan_id, {}).get("categories", {}),
     }
 
 @router.get("/{scan_id}/progress")
@@ -222,6 +267,7 @@ def progress(scan_id: int, db: Session = Depends(get_db), current_user: User = D
         "tested": int(meta.get("tested") or 0),
         "total": int(meta.get("total") or 0),
         "eta_seconds": int(meta.get("eta_seconds") or 0),
+        "category_status": meta.get("categories", {}),
     }
 
 @router.get("/{scan_id}/findings")
@@ -240,6 +286,8 @@ def get_findings(scan_id: int, db: Session = Depends(get_db), current_user: User
             "proof_url": r.proof_url,
             "payload": r.payload,
             "evidence": r.evidence,
+            "category": r.category or "security",
+            "confidence": r.confidence or "potential",
             "found_at": ts(r),
         } for r in rows
     ]}
@@ -267,6 +315,7 @@ def list_scans(db: Session = Depends(get_db), current_user: User = Depends(get_c
         "status": s.status,
         "progress": int(PROGRESS.get(s.id, getattr(s, "progress", 0) or 0)),
         "created_at": getattr(s, "created_at", None),
+        "categories": [c for c in (s.categories or "").split(",") if c],
     } for s in q]
 
 # explicit exports

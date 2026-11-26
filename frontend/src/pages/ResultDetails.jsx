@@ -8,6 +8,7 @@ import {
   ShieldAlert, Bug, CheckCircle2, XCircle, Loader2, AlertTriangle, Link2, Code2, FileText
 } from "lucide-react";
 import Badge from "@/components/Badge.jsx";
+import { CATEGORY_META, CATEGORY_ORDER, CategoryChip, ConfidenceChip, VERDICT_STYLE, fmtMs, fmtNum } from "@/lib/testing";
 
 const fadeIn = { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
 const tabs = ["all", "critical", "high", "medium", "low", "info"];
@@ -77,6 +78,7 @@ export default function ResultDetails() {
   const [summary, setSummary] = useState(null);
   const [downloading, setDownloading] = useState(false);
   const [filter, setFilter] = useState("all");
+  const [catFilter, setCatFilter] = useState("all");
   const [expanded, setExpanded] = useState(null); // index
 
   useEffect(() => {
@@ -90,10 +92,19 @@ export default function ResultDetails() {
 
   const counts = useMemo(() => summary?.counts || { critical:0, high:0, medium:0, low:0, info:0 }, [summary]);
 
-  const filtered = useMemo(() => {
-    if (filter === "all") return findings;
-    return findings.filter(f => (f.severity || "info").toLowerCase() === filter);
-  }, [findings, filter]);
+  const filtered = useMemo(() => findings.filter(f =>
+    (filter === "all" || (f.severity || "info").toLowerCase() === filter) &&
+    (catFilter === "all" || (f.category || "security") === catFilter)
+  ), [findings, filter, catFilter]);
+
+  const cats = useMemo(() => CATEGORY_ORDER.filter(c => findings.some(f => (f.category || "security") === c)), [findings]);
+
+  // Load-test steps are saved as findings whose payload is the step's JSON.
+  const loadSteps = useMemo(() => findings
+    .filter(f => f.category === "load" && (f.vuln_type || "").startsWith("Load step"))
+    .map(f => { try { return JSON.parse(f.payload); } catch { return null; } })
+    .filter(Boolean).reverse(), [findings]);
+  const loadHeadline = findings.filter(f => f.category === "load" && !(f.vuln_type || "").startsWith("Load step"));
 
   async function onDownload() {
     setDownloading(true);
@@ -182,9 +193,48 @@ export default function ResultDetails() {
           <div className="mt-2"><Badge level={sevLevel}>{sevLevel}</Badge></div>
           <div className="mt-3 text-sm text-slate-600">
             Score: <span className="font-semibold">{summary?.score ?? 0}</span>
+            <span className="ml-1 text-xs">(security & infrastructure weaknesses)</span>
           </div>
+          {summary?.by_confidence && (
+            <div className="mt-2 flex flex-wrap gap-2 text-xs">
+              {["confirmed", "potential", "info"].map(k => (
+                <span key={k} className="inline-flex items-center gap-1"><ConfidenceChip value={k} /> {summary.by_confidence[k] ?? 0}</span>
+              ))}
+            </div>
+          )}
         </Card>
       </div>
+
+      {/* Load test results */}
+      {loadSteps.length > 0 && (
+        <Card className="mb-4">
+          <div className="font-semibold text-primary">Load test</div>
+          {loadHeadline.map((f, i) => (
+            <div key={i} className="mt-1 text-sm text-slate-700"><b>{f.vuln_type}:</b> {f.evidence}</div>
+          ))}
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-slate-500"><tr>{["Phase","Visitors","Req/s","p50","p95","p99","Errors","Timeouts","5xx","Result"].map(h => <th key={h} className="px-2 py-1 font-semibold">{h}</th>)}</tr></thead>
+              <tbody>
+                {loadSteps.map((s, i) => (
+                  <tr key={i} className="border-t border-slate-100 tabular-nums">
+                    <td className="px-2 py-1.5 font-medium text-primary">{s.phase}</td>
+                    <td className="px-2 py-1.5">{fmtNum(s.users)}</td>
+                    <td className="px-2 py-1.5">{s.rps}</td>
+                    <td className="px-2 py-1.5">{fmtMs(s.p50)}</td>
+                    <td className="px-2 py-1.5">{fmtMs(s.p95)}</td>
+                    <td className="px-2 py-1.5">{fmtMs(s.p99)}</td>
+                    <td className="px-2 py-1.5">{s.err_pct}%</td>
+                    <td className="px-2 py-1.5">{s.timeouts}</td>
+                    <td className="px-2 py-1.5">{s.http5xx}</td>
+                    <td className="px-2 py-1.5"><span className={`rounded-md px-2 py-0.5 font-semibold ${VERDICT_STYLE[s.verdict] || ""}`}>{s.verdict}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       {/* Findings header + tabs */}
       <Card className="mb-4">
@@ -205,6 +255,17 @@ export default function ResultDetails() {
             ))}
           </div>
         </div>
+        {cats.length > 1 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-slate-500">Category:</span>
+            {["all", ...cats].map(c => (
+              <button key={c} onClick={() => setCatFilter(c)}
+                className={`px-3 py-1.5 rounded-xl font-semibold transition ${catFilter===c ? "bg-primary text-white" : "bg-white text-primary border border-white/40"}`}>
+                {c === "all" ? "ALL" : CATEGORY_META[c].short} ({c === "all" ? findings.length : findings.filter(f => (f.category || "security") === c).length})
+              </button>
+            ))}
+          </div>
+        )}
       </Card>
 
       {/* Findings: each in its own card with colored left bar */}
@@ -239,8 +300,12 @@ export default function ResultDetails() {
                           {sev.toUpperCase()}
                         </span>
                       </div>
-                      <div className="col-span-4 font-semibold text-primary capitalize">{f.vuln_type || "finding"}</div>
-                      <div className="col-span-6 text-sm text-slate-600 break-all truncate">{f.proof_url || f.url || ""}</div>
+                      <div className="col-span-5 flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-primary">{f.vuln_type || "finding"}</span>
+                        <CategoryChip value={f.category || "security"} />
+                        <ConfidenceChip value={f.confidence || "potential"} />
+                      </div>
+                      <div className="col-span-5 text-sm text-slate-600 break-all truncate">{f.proof_url || f.url || ""}</div>
                     </div>
                   </div>
                 </button>

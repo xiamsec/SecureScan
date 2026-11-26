@@ -45,7 +45,7 @@ export default function Navbar() {
 
         {/* Menu items */}
         {isLoggedIn() ? (
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-3 sm:gap-6">
             {navLinks.map((l) => (
               <Link
                 key={l.to}
@@ -65,10 +65,11 @@ export default function Navbar() {
 
             <button
               onClick={handleLogout}
+              aria-label="Logout"
               className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700 hover:text-rose-600 transition"
             >
               <LogOut className="h-4 w-4" />
-              Logout
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         ) : (

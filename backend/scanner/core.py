@@ -147,6 +147,25 @@ class FindingObj:
     proof_url: str
     payload: str
     evidence: str
+    category: str = ""     # security | performance | load | infra (empty = security)
+    confidence: str = ""   # confirmed | potential | info (empty = DEFAULT_CONFIDENCE)
+
+
+# How sure each heuristic is when it fires: "confirmed" = observed directly,
+# "potential" = an indicator to verify by hand (e.g. a reflected marker is not proof of execution).
+DEFAULT_CONFIDENCE = {
+    "SQL Injection (errors/reflection)": "potential",
+    "Local File Inclusion": "confirmed",
+    "Open Redirect": "confirmed",
+    "Command Injection": "potential",
+    "SSTI": "potential",
+    "NoSQL Injection": "potential",
+    "CORS Misconfig": "confirmed",
+    "Sensitive Info Disclosure": "potential",
+    "Security Headers": "confirmed",
+    "Insecure Cookie": "confirmed",
+    "Directory Indexing": "confirmed",
+}
 
 
 # REPLACE the existing check_xss with this
@@ -174,13 +193,16 @@ async def check_xss(session, url, payloads: List[str]) -> List[FindingObj]:
                 or html.unescape(txt).find(payload) != -1
             )
             if found:
+                raw = payload in txt  # unencoded = the browser would run it
                 out.append(
                     FindingObj(
                         vuln_type="Reflected XSS",
-                        severity="high",
+                        severity="high" if raw else "medium",
                         proof_url=final,
                         payload=payload,
-                        evidence="payload reflected in response",
+                        evidence="payload reflected unencoded in the response" if raw
+                        else "payload reflected in an altered / encoded form — verify manually",
+                        confidence="confirmed" if raw else "potential",
                     )
                 )
                 # for this param, one payload is enough
@@ -315,6 +337,8 @@ async def _save_finding(db: Session, scan_id: int, f: FindingObj):
                     proof_url=f_local.proof_url,
                     payload=f_local.payload,
                     evidence=f_local.evidence,
+                    category=f_local.category or "security",
+                    confidence=f_local.confidence or DEFAULT_CONFIDENCE.get(f_local.vuln_type, "potential"),
                 )
                 db_local.add(row)
                 db_local.commit()
@@ -342,6 +366,8 @@ async def _save_finding(db: Session, scan_id: int, f: FindingObj):
                 "proof_url": f.proof_url,
                 "payload": f.payload,
                 "evidence": f.evidence,
+                "category": f.category or "security",
+                "confidence": f.confidence or DEFAULT_CONFIDENCE.get(f.vuln_type, "potential"),
                 "ts": time.time(),
             }
         )
@@ -576,16 +602,28 @@ def compute_summary(db: Session, scan_id: int) -> dict:
     rows: List[Finding] = db.query(Finding).filter(Finding.scan_id == scan_id).all()
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     weights = {"critical": 10, "high": 6, "medium": 3, "low": 1, "info": 0.5}
+    by_category: Dict[str, dict] = {}
+    by_confidence = {"confirmed": 0, "potential": 0, "info": 0}
+    score = 0.0
 
     for r in rows:
         lvl = (r.severity or "info").lower()
         if lvl not in counts:
             lvl = "info"
         counts[lvl] += 1
+        cat = r.category or "security"
+        conf = r.confidence or DEFAULT_CONFIDENCE.get(r.vuln_type, "potential")
+        by_confidence[conf] = by_confidence.get(conf, 0) + 1
+        c = by_category.setdefault(cat, {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0})
+        c["total"] += 1
+        c[lvl] += 1
+        # Risk score = security weaknesses only: observations and performance / load results don't raise it.
+        if cat in ("security", "infra") and conf != "info":
+            score += weights[lvl]
 
-    score = sum(counts[k] * weights[k] for k in counts)
     label = "critical" if score >= 20 else "high" if score >= 10 else "medium" if score >= 5 else "low" if score >= 1 else "info"
-    return {"scan_id": scan_id, "counts": counts, "score": score, "severity": label}
+    return {"scan_id": scan_id, "counts": counts, "score": score, "severity": label,
+            "by_category": by_category, "by_confidence": by_confidence}
 
 
 # ===================== Added Helpers & New Checks (non-destructive) =====================
@@ -723,11 +761,12 @@ async def check_cors(session, url) -> List[FindingObj]:
 async def check_disclosure(session, url, patterns: List[str] | None) -> List[FindingObj]:
     out: List[FindingObj] = []
     pats = (patterns or []) or [
+        # (were double-escaped — r"\\s" is a literal backslash — so they never matched)
         r"AKIA[0-9A-Z]{16}",
-        r"BEGIN\\s+RSA\\s+PRIVATE\\s+KEY",
-        r"(?i)password\\s*=",
-        r"(?i)api[_-]?key\\s*[:=]",
-        r"(?i)secret\\s*[:=]"
+        r"BEGIN\s+(RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY",
+        r"(?i)\b(db_)?password\s*[:=]\s*['\"][^'\"]{4,}",
+        r"(?i)api[_-]?key\s*[:=]\s*['\"][A-Za-z0-9_\-]{12,}",
+        r"(?i)\bsecret\s*[:=]\s*['\"][^'\"]{8,}"
     ]
     try:
         status, text, final = await _fetch_text(session, url)

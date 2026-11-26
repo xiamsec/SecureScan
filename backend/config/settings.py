@@ -19,6 +19,15 @@ class Settings(BaseSettings):
     HTTP_TIMEOUT_SECONDS: int = 12                # used by crawler
     MAX_RESPONSE_SIZE_BYTES: int = 300_000        # used by crawler (≈300 KB)
 
+    # Load & stress testing: hard ceilings the UI cannot exceed (raise them in .env deliberately)
+    LOAD_MAX_USERS: int = 5000             # concurrent virtual visitors
+    LOAD_MAX_RPS: int = 20000              # requests per second cap
+    LOAD_MAX_DURATION_SECONDS: int = 3600  # whole load run
+    LOAD_MAX_REQUESTS: int = 5_000_000     # whole load run
+    LOAD_WORKERS: int = 0                  # load-generator processes; 0 = one per CPU core
+    # Core Web Vitals: a local Chrome / Chromium (blank = auto-detect; none = the check is skipped)
+    CHROME_PATH: Optional[str] = None
+
     @field_validator("CORS_ORIGINS", mode="before")
     def parse_cors(cls, v):
         if isinstance(v, str):

@@ -129,7 +129,7 @@ def download_report(
     payloads_used: Dict[str, List[str]] = {}
     for f in findings:
         fam = f.vuln_type or "Other"
-        if f.payload:
+        if f.payload and (f.category or "security") in ("security", "infra"):  # load / perf payloads are data, not attacks
             payloads_used.setdefault(fam, [])
             if f.payload not in payloads_used[fam]:
                 payloads_used[fam].append(f.payload)
@@ -147,10 +147,14 @@ def download_report(
             "duration": duration_str,
             "tests_performed": len(findings),
             "status": (scan.status or "Finished"),
+            "categories": [c for c in (getattr(scan, "categories", None) or "").split(",") if c],
         },
         "summary": {
             "overall_risk": overall,
             "counts": counts_titlecase,
+            "by_confidence": {
+                k: sum(1 for f in findings if (f.confidence or "potential") == k) for k in ("confirmed", "potential", "info")
+            },
         },
         "findings": [
             {
@@ -159,6 +163,8 @@ def download_report(
                 "url": f.proof_url,
                 "payload": f.payload,
                 "evidence": f.evidence,
+                "category": f.category or "security",
+                "confidence": f.confidence or "potential",
             }
             for f in findings
         ],
