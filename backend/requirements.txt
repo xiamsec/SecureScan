@@ -21,3 +21,4 @@ slowapi
 PyYAML
 bcrypt==3.2.2
 reportlab
+psycopg2-binary
